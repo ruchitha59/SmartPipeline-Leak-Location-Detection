@@ -1,0 +1,20 @@
+{
+  "nodes": {
+    "inlet": {"pressure_points": [], "flow_points": []},
+    "outlet": {"pressure_points": [], "flow_points": []}
+  },
+  "system": {
+    "pipe_length_m": null,
+    "pipe_diameter_m": null,
+    "roughness_m": null,
+    "minor_loss_m": null,
+    "elevation_difference_m": null,
+    "sigma_head_m": null,
+    "grid_step_m": 0.001
+  },
+  "detection": {
+    "flow_imbalance_tolerance_m3_s": null,
+    "no_leak_residual_threshold_sigma": null,
+    "consecutive_windows": null
+  }
+}

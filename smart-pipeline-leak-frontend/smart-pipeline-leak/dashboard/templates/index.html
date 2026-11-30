@@ -1,0 +1,127 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="description" content="Smart Water Pipeline Leak Detection and Approximate Leak-Location Estimation dashboard">
+  <title>Smart Water Pipeline | Monitoring Dashboard</title>
+  <link rel="stylesheet" href="../static/css/style.css">
+</head>
+<body>
+  <div class="app-shell">
+    <header class="topbar">
+      <a class="brand" href="#" aria-label="Smart Water Pipeline home">
+        <span class="brand-mark">W</span>
+        <span><strong>SMART WATER PIPELINE</strong><small>Leak detection &amp; localization</small></span>
+      </a>
+      <div class="header-right">
+        <span class="mode-pill" id="modePill">LIVE SENSOR MODE</span>
+        <span class="connection"><i id="connectionDot" class="dot dot-warn"></i><span id="connectionText">Waiting for data</span></span>
+        <button class="button button-secondary button-small" id="demoToggle" type="button">Reconnect</button>
+      </div>
+    </header>
+
+    <main class="main-content">
+      <section class="page-heading">
+        <div>
+          <p class="eyebrow">MONITORING OVERVIEW</p>
+          <h1>Pipeline monitoring</h1>
+          <p class="muted">Real-time measurements and approximate leak-location estimation</p>
+        </div>
+        <div class="updated-box"><span class="muted">Last updated</span><strong id="lastUpdated">—</strong></div>
+      </section>
+
+      <section class="node-strip" aria-label="Sensor node connection status">
+        <div class="node-status"><span class="node-icon">IN</span><div><strong>ESP32 inlet node</strong><small id="inletNodeStatus">Waiting for live sensor data</small></div><i id="inletNodeDot" class="dot dot-warn"></i></div>
+        <div class="node-status"><span class="node-icon">OUT</span><div><strong>ESP8266 outlet node</strong><small id="outletNodeStatus">Waiting for live sensor data</small></div><i id="outletNodeDot" class="dot dot-warn"></i></div>
+        <div class="node-status"><span class="node-icon">API</span><div><strong>Data source</strong><small id="dataSourceStatus">Live sensor data via backend</small></div><i id="apiNodeDot" class="dot dot-warn"></i></div>
+      </section>
+
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">LIVE SENSOR MONITORING</p><h2>Sensor readings</h2></div><span class="section-note">Sensor values are displayed from the selected data source</span></div>
+        <div class="metrics-grid">
+          <article class="metric-card"><div class="metric-top"><span>Inlet pressure <b>(P1)</b></span><span class="metric-icon blue">P</span></div><div class="metric-value" id="p1Value">— <small>MPa</small></div><div class="metric-foot"><span>Pressure sensor · Inlet</span><span id="p1State" class="state-text">No data</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>Outlet pressure <b>(P2)</b></span><span class="metric-icon blue">P</span></div><div class="metric-value" id="p2Value">— <small>MPa</small></div><div class="metric-foot"><span>Pressure sensor · Outlet</span><span id="p2State" class="state-text">No data</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>Inlet flow <b>(Q1)</b></span><span class="metric-icon cyan">Q</span></div><div class="metric-value" id="q1Value">— <small>L/min</small></div><div class="metric-foot"><span>Flow sensor · Inlet</span><span id="q1State" class="state-text">No data</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>Outlet flow <b>(Q2)</b></span><span class="metric-icon cyan">Q</span></div><div class="metric-value" id="q2Value">— <small>L/min</small></div><div class="metric-foot"><span>Flow sensor · Outlet</span><span id="q2State" class="state-text">No data</span></div></article>
+          <article class="metric-card"><div class="metric-top"><span>Water temperature <b>(T)</b></span><span class="metric-icon orange">T</span></div><div class="metric-value" id="tempValue">— <small>°C</small></div><div class="metric-foot"><span>Temperature sensor · model TBD</span><span id="tempState" class="state-text">No data</span></div></article>
+        </div>
+      </section>
+
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">LEAK LOCALIZATION</p><h2>Pipeline condition</h2></div><span class="section-note">Location is measured from the inlet pressure tap</span></div>
+        <article class="pipeline-card">
+          <div class="status-row">
+            <div><span class="muted label-small">CURRENT PIPELINE STATUS</span><div class="status-title"><span id="statusSymbol" class="status-symbol neutral">…</span><strong id="pipelineStatus">WAITING FOR DATA</strong></div></div>
+            <div class="estimate-summary"><span class="muted label-small">ESTIMATED LEAK LOCATION</span><strong id="locationValue">—</strong><small id="locationSub">Available when a leak is detected</small></div>
+          </div>
+          <div class="pipe-visual-wrap">
+            <div class="pipe-labels"><span>INLET · 0.00 m</span><span>OUTLET · <b id="pipeEndLabel">—</b></span></div>
+            <div class="pipe-diagram" id="pipeDiagram">
+              <div class="pipe-line"></div><div class="flow-arrow">› › ›</div>
+              <div class="pipe-node inlet-flow"><span class="node-dot"></span><small>Q1</small></div>
+              <div class="pipe-node inlet-pressure"><span class="node-dot"></span><small>P1</small></div>
+              <div class="pipe-node outlet-flow"><span class="node-dot"></span><small>Q2</small></div>
+              <div class="pipe-node outlet-pressure"><span class="node-dot"></span><small>P2</small></div>
+              <div class="leak-marker" id="leakMarker" hidden><span class="leak-stem"></span><span class="leak-drop">!</span><small>EST. LEAK</small></div>
+            </div>
+            <div class="pipe-scale"><span>0 m</span><span>25%</span><span>50%</span><span>75%</span><span id="pipeScaleEnd">—</span></div>
+          </div>
+          <div class="location-details" id="locationDetails">
+            <div><span class="muted">Estimated leak flow (Q_leak)</span><strong id="leakFlowValue">—</strong></div>
+            <div><span class="muted">Uncertainty interval</span><strong id="uncertaintyValue">—</strong></div>
+            <div><span class="muted">Model residual</span><strong id="residualValue">—</strong></div>
+          </div>
+          <p class="inline-note" id="pipelineNote">Waiting for synchronized sensor measurements and backend leak assessment.</p>
+        </article>
+      </section>
+
+      <div class="two-column">
+        <section class="section-block panel">
+          <div class="section-heading"><div><p class="eyebrow">PIPE PARAMETERS</p><h2>Pipeline configuration</h2></div></div>
+          <form id="configForm" class="config-form">
+            <label>Pipe inner diameter (D)<div class="input-unit"><input id="diameterInput" type="number" min="0.1" step="0.01" placeholder="Enter measured value" required><span>mm</span></div><small>Enter the measured inner diameter.</small></label>
+            <label>Pipe length (L)<div class="input-unit"><input id="lengthInput" type="number" min="0.01" step="0.01" placeholder="Enter measured value" required><span>m</span></div><small>Distance between pressure taps.</small></label>
+            <label>Pipe material<select id="materialInput"><option value="PVC" selected>PVC</option><option value="Other">Other</option></select></label>
+            <label>Pipe roughness (ε)<div class="input-unit"><input id="roughnessInput" type="number" min="0" step="0.0000001" placeholder="Enter measured value"><span>m</span></div></label>
+            <label>Elevation difference (z1 − z2)<div class="input-unit"><input id="elevationInput" type="number" step="0.001" placeholder="Enter measured value"><span>m</span></div></label>
+            <div class="form-actions"><button class="button button-primary" type="submit">Save configuration</button><span id="configMessage" class="form-message" role="status"></span></div>
+          </form>
+        </section>
+
+        <section class="section-block panel">
+          <div class="section-heading"><div><p class="eyebrow">HYDRAULIC MODEL</p><h2>Analysis metrics</h2></div><span class="tag">Backend values</span></div>
+          <div class="analysis-list">
+            <div><span>Leak flow (Q_leak)</span><strong id="analysisLeakFlow">—</strong></div>
+            <div><span>Mean Reynolds number (Re)</span><strong id="reValue">—</strong></div>
+            <div><span>Mean flow velocity (v)</span><strong id="velocityValue">—</strong></div>
+            <div><span>Mean friction factor (f)</span><strong id="frictionValue">—</strong></div>
+            <div><span>Measured head difference (H1 − H2)</span><strong id="headValue">—</strong></div>
+            <div><span>Pressure difference</span><strong id="pressureDiffValue">—</strong></div>
+            <div><span>Confidence / uncertainty</span><strong id="confidenceValue">—</strong></div>
+          </div>
+          <p class="helper-text">Hydraulic modelling and leak-location optimization are performed by the Python backend. This panel displays received results only.</p>
+        </section>
+      </div>
+
+      <section class="section-block">
+        <div class="section-heading"><div><p class="eyebrow">MEASUREMENT TRENDS</p><h2>Recent sensor history</h2></div><div class="chart-legend"><span><i class="legend-blue"></i> Inlet</span><span><i class="legend-teal"></i> Outlet</span></div></div>
+        <div class="charts-grid">
+          <article class="chart-card"><h3>Pressure history <small>(MPa)</small></h3><canvas id="pressureChart" height="150" aria-label="Pressure history chart"></canvas></article>
+          <article class="chart-card"><h3>Flow history <small>(L/min)</small></h3><canvas id="flowChart" height="150" aria-label="Flow history chart"></canvas></article>
+          <article class="chart-card"><h3>Temperature history <small>(°C)</small></h3><canvas id="temperatureChart" height="150" aria-label="Temperature history chart"></canvas></article>
+        </div>
+      </section>
+
+      <section class="section-block panel">
+        <div class="section-heading"><div><p class="eyebrow">EXPERIMENT RECORDS</p><h2>Event history</h2></div><div class="export-actions"><button class="button button-secondary button-small" id="exportCsv" type="button">Export CSV</button><button class="button button-secondary button-small" id="exportJson" type="button">Export JSON</button></div></div>
+        <div class="table-wrap"><table><thead><tr><th>Timestamp</th><th>Pipeline status</th><th>Q_leak (L/min)</th><th>x_est (m)</th><th>Residual</th><th>Data source</th></tr></thead><tbody id="historyBody"><tr><td colspan="6" class="empty-state">No experiment records yet.</td></tr></tbody></table></div>
+      </section>
+
+      <footer class="footer"><span>Smart Water Pipeline Leak Detection &amp; Approximate Leak-Location Estimation</span><span>Prototype dashboard · measured pipe parameters required</span></footer>
+    </main>
+  </div>
+  <div class="toast" id="toast" role="status" aria-live="polite"></div>
+  <script src="../static/js/script.js"></script>
+</body>
+</html>

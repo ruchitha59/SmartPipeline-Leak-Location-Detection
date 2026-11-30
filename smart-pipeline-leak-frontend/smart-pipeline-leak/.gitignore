@@ -1,0 +1,8 @@
+backend/calibration.json
+firmware/inlet_node/secrets.h
+firmware/outlet_node/secrets.h
+data/raw/*.jsonl
+data/experiments/*.jsonl
+__pycache__/
+*.py[cod]
+.venv/
