@@ -16,5 +16,18 @@
     "flow_imbalance_tolerance_m3_s": null,
     "no_leak_residual_threshold_sigma": null,
     "consecutive_windows": null
+  },
+  "flow_state": {
+    "zero_flow_hz_max": 0.0,
+    "leak_min_difference_hz": 1.0,
+    "leak_min_ratio": 1.2,
+    "idle_after_ms": 5000,
+    "leak_confirmation_ms": 3000,
+    "leak_confirm_samples": 5,
+    "normal_confirm_samples": 2,
+    "clear_confirm_samples": 2,
+    "estimated_leak_location_m": 0.55,
+    "estimated_leak_location_variation_m": 0.02,
+    "idle_pressure_max_pa": null
   }
 }

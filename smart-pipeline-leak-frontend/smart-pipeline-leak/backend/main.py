@@ -13,6 +13,7 @@ from flask import Flask, jsonify, redirect, request, send_from_directory
 from werkzeug.exceptions import BadRequest
 
 from . import calibration, leak_solver, storage
+from .flow_state import DEFAULT_FLOW_STATE, FlowStateMachine
 
 ROOT = Path(__file__).resolve().parents[1]
 RAW_PATH = ROOT / "data" / "raw" / "measurements.jsonl"
@@ -20,6 +21,7 @@ EXPERIMENT_PATH = ROOT / "data" / "experiments" / "analysis.jsonl"
 CALIBRATION_PATH = Path(os.environ.get("PIPELINE_CALIBRATION", str(Path(__file__).with_name("calibration.json"))))
 STALE_AFTER_MS = int(os.environ.get("PIPELINE_STALE_AFTER_MS", "5000"))
 MAX_PAIR_SKEW_MS = int(os.environ.get("PIPELINE_MAX_PAIR_SKEW_MS", "1000"))
+TEMPERATURE_STALE_AFTER_MS = int(os.environ.get("PIPELINE_TEMPERATURE_STALE_AFTER_MS", "5000"))
 
 app = Flask(__name__)
 _lock = threading.RLock()
@@ -28,6 +30,58 @@ _latest: dict = {"analysis_status": "waiting_for_nodes", "leak_detected": None, 
 _last_pair: tuple[int, int] | None = None
 _leak_streak = 0
 _history: list[dict] = []
+_flow_state_machine = FlowStateMachine()
+
+
+def _apply_flow_state(output: dict, result: dict, *, persist_events=True, apply_decision=True) -> None:
+    """Expose pattern state and persist only its state-transition events."""
+    output.update({key: result[key] for key in (
+        "flow_state", "flow_state_label", "flow_difference_hz", "detection_timestamp_ms",
+        "flow_rule_leak_detected", "detection_method", "flow_location_interval_lower",
+        "flow_location_interval_upper", "location_clamped_to_pipe"
+    ) if key in result})
+    output["flow_rule_leak_detected"] = result.get("leak_detected")
+    output["flow_evaluation"] = result.get("flow_state_label", "Sensor / data unavailable")
+    if persist_events:
+        events = result.get("events") or ([result["event"]] if result.get("event") else [])
+        for event in events:
+            storage.append_jsonl(EXPERIMENT_PATH, event)
+        if events:
+            output["new_events"] = events
+
+    state = result.get("flow_state")
+    if not apply_decision:
+        return
+    if state == "LEAK_DETECTED":
+        output["leak_detected"] = True
+        output["leak_status"] = "LEAK_DETECTED"
+        output["x_est"] = result.get("x_est", DEFAULT_FLOW_STATE["estimated_leak_location_m"])
+        output["confidence"] = None
+        output["detection_method"] = "flow_pattern_rule"
+    elif state == "NORMAL_FLOW":
+        output["leak_detected"] = False
+        output["leak_status"] = "NORMAL_FLOW"
+        output["x_est"] = None
+        output["uncertainty_lower"] = None
+        output["uncertainty_upper"] = None
+        output["detection_method"] = "flow_pattern_state"
+    elif state == "NO_WATER_FLOW":
+        output["leak_detected"] = False
+        output["leak_status"] = "NO_WATER_FLOW"
+        output["x_est"] = None
+        output["uncertainty_lower"] = None
+        output["uncertainty_upper"] = None
+        output["detection_method"] = "flow_pattern_state"
+    elif state == "CALCULATING":
+        output["leak_detected"] = None
+        output["leak_status"] = "CALCULATING"
+        output["x_est"] = None
+        output["uncertainty_lower"] = None
+        output["uncertainty_upper"] = None
+
+
+def _mark_flow_unavailable(output: dict) -> None:
+    _apply_flow_state(output, _flow_state_machine.unavailable())
 
 
 def _finite_number(value, name, *, minimum=None):
@@ -60,8 +114,15 @@ def _check_payload(payload: dict) -> tuple[str, dict]:
         temp = _finite_number(temp, "temperature_c")
         if not -50 <= temp <= 150:
             raise ValueError("temperature_c outside broad sensor sanity limits (-50..150 C)")
+    temp_age = payload.get("temperature_age_ms")
+    if temp_age is not None and (isinstance(temp_age, bool) or not isinstance(temp_age, int) or temp_age < 0):
+        raise ValueError("temperature_age_ms must be a non-negative integer or null")
+    temp_connected = payload.get("temperature_sensor_connected")
+    if temp_connected is not None and not isinstance(temp_connected, bool):
+        raise ValueError("temperature_sensor_connected must be a boolean or null")
     clean = {"node_id": node_id, "timestamp_ms": timestamp, "clock_synchronized": payload.get("clock_synchronized") is True,
-             "pressure_adc_raw": adc, "flow_hz": hz, "temperature_c": temp}
+             "pressure_adc_raw": adc, "flow_hz": hz, "temperature_c": temp,
+             "temperature_age_ms": temp_age, "temperature_sensor_connected": temp_connected}
     return node_id, clean
 
 
@@ -69,38 +130,80 @@ def _calibrated_reading(node: dict, cal: dict) -> dict:
     entry = cal.get("nodes", {}).get(node["node_id"], {})
     ppoints = entry.get("pressure_points", [])
     qpoints = entry.get("flow_points", [])
-    pressure = calibration.apply_linear(ppoints, "adc_raw", "pressure_pa", node["pressure_adc_raw"]) if len(ppoints) >= 2 else None
-    flow = calibration.apply_linear(qpoints, "hz", "flow_m3_s", node["flow_hz"]) if len(qpoints) >= 2 else None
-    if pressure is not None and pressure < 0:
-        raise ValueError("calibrated pressure is negative; check zero and calibration points")
-    if flow is not None and flow < 0:
-        raise ValueError("calibrated flow is negative; check the flow calibration")
+    pressure, pressure_error = None, None
+    flow, flow_error = None, None
+    if len(ppoints) < 2:
+        pressure_error = "at least two pressure calibration points are required"
+    else:
+        try:
+            pressure = calibration.apply_linear(ppoints, "adc_raw", "pressure_pa", node["pressure_adc_raw"])
+            if pressure < 0:
+                raise ValueError("calibrated pressure is negative; check zero and calibration points")
+        except (ValueError, TypeError, KeyError) as exc:
+            pressure, pressure_error = None, str(exc)
+    if len(qpoints) < 2:
+        flow_error = "at least two flow calibration points are required"
+    else:
+        try:
+            flow = calibration.apply_linear(qpoints, "hz", "flow_m3_s", node["flow_hz"])
+            if flow < 0:
+                raise ValueError("calibrated flow is negative; check the flow calibration")
+        except (ValueError, TypeError, KeyError) as exc:
+            flow, flow_error = None, str(exc)
     return {"node_id": node["node_id"], "timestamp_ms": node["timestamp_ms"], "clock_synchronized": node["clock_synchronized"],
             "pressure_adc_raw": node["pressure_adc_raw"], "flow_hz": node["flow_hz"], "P": pressure, "Q": flow,
-            "T": node["temperature_c"], "received_monotonic": node["received_monotonic"], "received_at": node["received_at"]}
+            "pressure_error": pressure_error, "flow_error": flow_error,
+            "T": node["temperature_c"], "temperature_age_ms": node.get("temperature_age_ms"),
+            "temperature_sensor_connected": node.get("temperature_sensor_connected"),
+            "received_monotonic": node["received_monotonic"], "received_at": node["received_at"]}
+
+
+def _add_temperature_status(output: dict, inlet: dict | None, now_mono: float) -> None:
+    """Expose last valid inlet temperature while marking stale/disconnected data explicitly."""
+    value = inlet.get("T") if inlet else None
+    base_age = inlet.get("temperature_age_ms") if inlet else None
+    received = inlet.get("received_monotonic") if inlet else None
+    age = (base_age + max(0, int((now_mono - received) * 1000))) if base_age is not None and received is not None else None
+    connected = inlet.get("temperature_sensor_connected") if inlet else None
+    if connected is False:
+        status = "DISCONNECTED"
+    elif value is None:
+        status = "UNAVAILABLE"
+    elif age is not None and age > TEMPERATURE_STALE_AFTER_MS:
+        status = "STALE"
+    elif age is None or connected is not True:
+        status = "UNVERIFIED"
+    else:
+        status = "LIVE"
+    output["temperature_value_c"] = value
+    output["temperature_age_ms"] = age
+    output["temperature_status"] = status
+    output["T"] = value if status == "LIVE" else None
+
+
+def _retain_last_temperature(previous: dict | None, current: dict, received_monotonic: float) -> None:
+    """Carry the last valid sample through transient null payloads without resetting its age."""
+    if previous is None or current.get("temperature_c") is not None or previous.get("temperature_c") is None:
+        return
+    previous_age = previous.get("temperature_age_ms")
+    previous_received = previous.get("received_monotonic")
+    if previous_age is not None and previous_received is not None:
+        current["temperature_age_ms"] = previous_age + max(0, int((received_monotonic - previous_received) * 1000))
+    current["temperature_c"] = previous["temperature_c"]
+    if current.get("temperature_sensor_connected") is None:
+        current["temperature_sensor_connected"] = previous.get("temperature_sensor_connected")
 
 
 def _evaluate(now_ms: int | None = None) -> dict:
     global _latest, _last_pair, _leak_streak
+    calibration_error = None
     try:
         cal = _load_calibration()
     except (ValueError, OSError, TypeError) as exc:
-        _latest = {"schema_version": 1, "timestamp_ms": now_ms or int(time.time() * 1000), "source": "LIVE_SENSOR_DATA",
-                   "analysis_status": "invalid_calibration_file", "analysis_reason": str(exc),
-                   "leak_detected": None, "leak_status": "CALIBRATION_CONFIGURATION_ERROR", "node_status": {}}
-        return _latest
+        cal = {}
+        calibration_error = str(exc)
     now_mono = time.monotonic()
-    try:
-        nodes = {name: _calibrated_reading(node, cal) for name, node in _nodes.items()}
-    except (ValueError, TypeError, KeyError) as exc:
-        _latest = {"schema_version": 1, "timestamp_ms": now_ms or int(time.time() * 1000), "source": "LIVE_SENSOR_DATA",
-                   "analysis_status": "invalid_calibrated_reading", "analysis_reason": str(exc),
-                   "leak_detected": None, "leak_status": "INVALID_SENSOR_DATA",
-                   "node_status": {name: {"connected": (time.monotonic() - node["received_monotonic"]) * 1000 <= STALE_AFTER_MS,
-                                            "age_ms": round((time.monotonic() - node["received_monotonic"]) * 1000),
-                                            "timestamp_ms": node.get("timestamp_ms"), "clock_synchronized": node.get("clock_synchronized", False)}
-                                   for name, node in _nodes.items()}}
-        return _latest
+    nodes = {name: _calibrated_reading(node, cal) for name, node in _nodes.items()}
     output = {
     "schema_version": 1,
     "timestamp_ms": now_ms or int(time.time() * 1000),
@@ -114,13 +217,22 @@ def _evaluate(now_ms: int | None = None) -> dict:
     "Q_leak": None,
     "leak_detected": None,
     "leak_status": "WAITING_FOR_DATA",
+    "hydraulic_leak_detected": None,
+    "hydraulic_leak_status": "NOT_EVALUATED",
     "x_est": None,
     "uncertainty_lower": None,
     "uncertainty_upper": None,
     "residual": None,
     "confidence": None,
     "hydraulic": {},
-    "analysis_status": "waiting_for_nodes"
+    "analysis_status": "invalid_calibration_file" if calibration_error else "waiting_for_nodes",
+    "analysis_reason": calibration_error,
+    "calibration_errors": {},
+    "flow_ratio": None,
+    "flow_ratio_status": "Waiting for a fresh synchronized flow pair",
+    "paired_raw_pressure_inlet_adc": None,
+    "paired_raw_pressure_outlet_adc": None,
+    "raw_pressure_difference_adc": None
 }
     for name in ("inlet", "outlet"):
         node = nodes.get(name)
@@ -135,29 +247,48 @@ def _evaluate(now_ms: int | None = None) -> dict:
         if node:
             output[f"raw_pressure_{name}"] = node.get("pressure_adc_raw")
             output[f"raw_flow_{name}_hz"] = node.get("flow_hz")
+            if node.get("pressure_error"):
+                output["calibration_errors"][f"pressure_{name}"] = node["pressure_error"]
+            if node.get("flow_error"):
+                output["calibration_errors"][f"flow_{name}"] = node["flow_error"]
+
+    _add_temperature_status(output, nodes.get("inlet"), now_mono)
 
     if not all(output["node_status"][n]["connected"] for n in ("inlet", "outlet")):
+        _leak_streak = 0
         output["analysis_status"] = "stale_or_disconnected_node"
         output["leak_status"] = "SENSOR_DISCONNECTED"
+        missing = [name for name in ("inlet", "outlet") if not output["node_status"][name]["connected"]]
+        output["analysis_reason"] = "Fresh paired flow readings require both nodes; stale or missing: " + ", ".join(missing)
+        _mark_flow_unavailable(output)
         _latest = output
         return output
     inlet, outlet = nodes["inlet"], nodes["outlet"]
     if not inlet["clock_synchronized"] or not outlet["clock_synchronized"] or inlet["timestamp_ms"] is None or outlet["timestamp_ms"] is None:
+        _leak_streak = 0
         output["analysis_status"] = "missing_or_unsynchronized_timestamps"
         output["leak_status"] = "WAITING_FOR_SYNCHRONIZED_DATA"
+        output["analysis_reason"] = "Waiting for both nodes to report synchronized timestamps."
+        _mark_flow_unavailable(output)
         _latest = output
         return output
     skew = abs(inlet["timestamp_ms"] - outlet["timestamp_ms"])
     output["timestamp_skew_ms"] = skew
     sample_age = int(time.time() * 1000) - max(inlet["timestamp_ms"], outlet["timestamp_ms"])
     if sample_age > STALE_AFTER_MS or sample_age < -STALE_AFTER_MS:
+        _leak_streak = 0
         output["analysis_status"] = "stale_or_future_sample"
         output["leak_status"] = "STALE_SENSOR_DATA"
+        output["analysis_reason"] = "The paired sensor timestamp is outside the accepted freshness window."
+        _mark_flow_unavailable(output)
         _latest = output
         return output
     if skew > MAX_PAIR_SKEW_MS:
+        _leak_streak = 0
         output["analysis_status"] = "timestamp_skew_exceeded"
         output["leak_status"] = "WAITING_FOR_SYNCHRONIZED_DATA"
+        output["analysis_reason"] = f"Node timestamp skew ({skew} ms) exceeds the {MAX_PAIR_SKEW_MS} ms pairing limit."
+        _mark_flow_unavailable(output)
         _latest = output
         return output
     pair = (inlet["timestamp_ms"], outlet["timestamp_ms"])
@@ -168,17 +299,54 @@ def _evaluate(now_ms: int | None = None) -> dict:
         # the nodes advance to the next synchronized window.
         previous = dict(_latest)
         previous["node_status"] = output["node_status"]
+        for key in ("raw_pressure_inlet", "raw_pressure_outlet", "raw_flow_inlet_hz", "raw_flow_outlet_hz"):
+            previous[key] = output[key]
+        _add_temperature_status(previous, nodes.get("inlet"), now_mono)
         previous["pair_status"] = "current_pair" if pair == _last_pair else "waiting_for_both_nodes_to_advance"
         _latest = previous
         return previous
     _last_pair = pair
-    output.update({"P1": inlet["P"], "P2": outlet["P"], "Q1": inlet["Q"], "Q2": outlet["Q"], "T": inlet["T"]})
+    output.update({"P1": inlet["P"], "P2": outlet["P"], "Q1": inlet["Q"], "Q2": outlet["Q"]})
     output["timestamp_ms"] = max(inlet["timestamp_ms"], outlet["timestamp_ms"])
+    output["paired_raw_pressure_inlet_adc"] = inlet["pressure_adc_raw"]
+    output["paired_raw_pressure_outlet_adc"] = outlet["pressure_adc_raw"]
+    output["raw_pressure_difference_adc"] = inlet["pressure_adc_raw"] - outlet["pressure_adc_raw"]
+    output["flow_frequency_inlet_hz"] = inlet["flow_hz"]
+    output["flow_frequency_outlet_hz"] = outlet["flow_hz"]
+    if outlet["flow_hz"] > 0:
+        output["flow_ratio"] = inlet["flow_hz"] / outlet["flow_hz"]
+        output["flow_ratio_status"] = "Q1 / Q2"
+    else:
+        output["flow_ratio"] = None
+        output["flow_ratio_status"] = "Undefined because outlet flow frequency is zero"
     if output["Q1"] is not None and output["Q2"] is not None:
         output["Q_leak"] = output["Q1"] - output["Q2"]
+    flow_config = dict(cal.get("flow_state", {}))
+    flow_config["pipe_length_m"] = cal.get("system", {}).get("pipe_length_m")
+    flow_result = _flow_state_machine.observe(
+        inlet["flow_hz"], outlet["flow_hz"], output["timestamp_ms"],
+        pressure_inlet_pa=inlet["P"], pressure_outlet_pa=outlet["P"],
+        config=flow_config,
+    )
+    _apply_flow_state(output, flow_result)
+    output["pressure_difference_pa"] = inlet["P"] - outlet["P"] if inlet["P"] is not None and outlet["P"] is not None else None
+    output["temperature_c"] = inlet["T"]
     if any(output[key] is None for key in ("P1", "P2", "Q1", "Q2", "T")):
-        output["analysis_status"] = "uncalibrated_or_temperature_unavailable"
-        output["leak_status"] = "UNCALIBRATED"
+        _leak_streak = 0
+        reasons = []
+        for field, node, label in (("P1", inlet, "inlet pressure"), ("P2", outlet, "outlet pressure"),
+                                   ("Q1", inlet, "inlet flow"), ("Q2", outlet, "outlet flow")):
+            if output[field] is None:
+                error = node.get("pressure_error" if field.startswith("P") else "flow_error")
+                reasons.append(f"{label}: {error or 'calibration unavailable'}")
+        if output["T"] is None:
+            reasons.append(f"temperature: {output.get('temperature_status', 'unavailable').lower()}")
+        if calibration_error:
+            reasons.insert(0, f"calibration file: {calibration_error}")
+        output["hydraulic_metrics_reason"] = "; ".join(reasons)
+        output["analysis_status"] = "invalid_calibration_file" if calibration_error else "uncalibrated_or_temperature_unavailable"
+        output["analysis_reason"] = output["hydraulic_metrics_reason"]
+        _apply_flow_state(output, flow_result, persist_events=False)
         _latest = output
         return output
     output["timestamp_ms"] = max(inlet["timestamp_ms"], outlet["timestamp_ms"])
@@ -186,6 +354,8 @@ def _evaluate(now_ms: int | None = None) -> dict:
     solution = leak_solver.solve_location(output, config)
     output["analysis_status"] = solution["status"]
     output["analysis_reason"] = solution.get("reason")
+    if solution["status"] != "estimated_unvalidated":
+        output["hydraulic_metrics_reason"] = solution.get("reason") or "Configure calibrated hydraulic inputs and pipe parameters."
     for key in ("x_est", "uncertainty_lower", "uncertainty_upper", "residual", "hydraulic"):
         if key in solution:
             output[key] = solution[key]
@@ -210,6 +380,7 @@ def _evaluate(now_ms: int | None = None) -> dict:
             detection_residual = None
     output["no_leak_residual_sigma"] = detection_residual
     if q_tol is None or residual_threshold is None or consecutive is None or detection_residual is None:
+        _leak_streak = 0
         output["leak_status"] = "UNCALIBRATED"
         output["leak_detected"] = None
     elif pair_is_new:
@@ -226,6 +397,9 @@ def _evaluate(now_ms: int | None = None) -> dict:
     else:
         output["leak_detected"] = _latest.get("leak_detected")
         output["leak_status"] = _latest.get("leak_status", "WAITING_FOR_DATA")
+    output["hydraulic_leak_detected"] = output.get("leak_detected")
+    output["hydraulic_leak_status"] = output.get("leak_status")
+    _apply_flow_state(output, flow_result, persist_events=False)
     _latest = output
     return output
 
@@ -254,10 +428,12 @@ def health():
 def ingest():
     try:
         name, clean = _check_payload(request.get_json(silent=False))
-        clean["received_monotonic"] = time.monotonic()
+        received_monotonic = time.monotonic()
+        clean["received_monotonic"] = received_monotonic
         clean["received_at"] = storage.iso_utc()
         storage.append_jsonl(RAW_PATH, {k: v for k, v in clean.items() if k != "received_monotonic"})
         with _lock:
+            _retain_last_temperature(_nodes.get(name), clean, received_monotonic)
             _nodes[name] = clean
             data = _evaluate()
         return jsonify({"accepted": True, "node_id": name, "analysis_status": data["analysis_status"]}), 202

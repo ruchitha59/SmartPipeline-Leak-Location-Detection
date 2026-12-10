@@ -11,8 +11,11 @@ from pathlib import Path
 def fit_line(points: list[dict], x_key: str, y_key: str) -> tuple[float, float]:
     if len(points) < 2:
         raise ValueError("at least two calibration points are required")
-    xs = [float(p[x_key]) for p in points]
-    ys = [float(p[y_key]) for p in points]
+    try:
+        xs = [float(p[x_key]) for p in points]
+        ys = [float(p[y_key]) for p in points]
+    except (KeyError, TypeError, ValueError) as exc:
+        raise ValueError(f"calibration points must contain numeric {x_key} and {y_key} values") from exc
     if not all(math.isfinite(v) for v in xs + ys):
         raise ValueError("calibration points must be finite")
     mx, my = sum(xs) / len(xs), sum(ys) / len(ys)
@@ -78,6 +81,33 @@ def validate_calibration(data: dict) -> None:
     threshold = detection.get("no_leak_residual_threshold_sigma")
     if threshold is not None and (not math.isfinite(float(threshold)) or float(threshold) < 0):
         raise ValueError("detection.no_leak_residual_threshold_sigma must be non-negative and finite")
+
+    flow_state = data.get("flow_state", {})
+    if not isinstance(flow_state, dict):
+        raise ValueError("flow_state must be a JSON object")
+    for key in ("zero_flow_hz_max", "leak_min_difference_hz", "leak_min_ratio"):
+        value = flow_state.get(key)
+        if key in flow_state and (isinstance(value, bool) or not isinstance(value, (int, float)) or
+                                  not math.isfinite(float(value)) or float(value) < 0):
+            raise ValueError(f"flow_state.{key} must be non-negative and finite")
+    if "leak_min_ratio" in flow_state and float(flow_state["leak_min_ratio"]) < 1:
+        raise ValueError("flow_state.leak_min_ratio must be >= 1")
+    for key, minimum in (("idle_after_ms", 5000), ("leak_confirmation_ms", 1),
+                         ("leak_confirm_samples", 1),
+                         ("normal_confirm_samples", 1), ("clear_confirm_samples", 1)):
+        value = flow_state.get(key)
+        if value is not None and (isinstance(value, bool) or not isinstance(value, int) or value < minimum):
+            raise ValueError(f"flow_state.{key} must be an integer >= {minimum}")
+    location = flow_state.get("estimated_leak_location_m")
+    if location is not None and (not math.isfinite(float(location)) or float(location) < 0):
+        raise ValueError("flow_state.estimated_leak_location_m must be non-negative and finite")
+    variation = flow_state.get("estimated_leak_location_variation_m")
+    if variation is not None and (isinstance(variation, bool) or not isinstance(variation, (int, float)) or
+                                  not math.isfinite(float(variation)) or float(variation) < 0):
+        raise ValueError("flow_state.estimated_leak_location_variation_m must be non-negative and finite")
+    pressure_limit = flow_state.get("idle_pressure_max_pa")
+    if pressure_limit is not None and (not math.isfinite(float(pressure_limit)) or float(pressure_limit) < 0):
+        raise ValueError("flow_state.idle_pressure_max_pa must be non-negative and finite")
 
 
 def load(path: Path) -> dict:

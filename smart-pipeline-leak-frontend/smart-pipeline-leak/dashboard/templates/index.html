@@ -68,8 +68,8 @@
             <div class="pipe-scale"><span>0 m</span><span>25%</span><span>50%</span><span>75%</span><span id="pipeScaleEnd">—</span></div>
           </div>
           <div class="location-details" id="locationDetails">
-            <div><span class="muted">Estimated leak flow (Q_leak)</span><strong id="leakFlowValue">—</strong></div>
-            <div><span class="muted">Uncertainty interval</span><strong id="uncertaintyValue">—</strong></div>
+            <div><span class="muted" id="leakFlowLabel">Estimated leak flow (Q_leak)</span><strong id="leakFlowValue">—</strong></div>
+            <div><span class="muted" id="uncertaintyLabel">Uncertainty interval</span><strong id="uncertaintyValue">—</strong></div>
             <div><span class="muted">Model residual</span><strong id="residualValue">—</strong></div>
           </div>
           <p class="inline-note" id="pipelineNote">Waiting for synchronized sensor measurements and backend leak assessment.</p>
@@ -93,6 +93,18 @@
           <div class="section-heading"><div><p class="eyebrow">HYDRAULIC MODEL</p><h2>Analysis metrics</h2></div><span class="tag">Backend values</span></div>
           <div class="analysis-list">
             <div><span>Leak flow (Q_leak)</span><strong id="analysisLeakFlow">—</strong></div>
+            <div><span>Inlet flow frequency (Q1)</span><strong id="analysisInletFlow">Unavailable</strong></div>
+            <div><span>Outlet flow frequency (Q2)</span><strong id="analysisOutletFlow">Unavailable</strong></div>
+            <div><span>Flow difference</span><strong id="analysisFlowDifference">Unavailable</strong></div>
+            <div><span>Flow ratio (Q1 / Q2)</span><strong id="analysisFlowRatio">Unavailable</strong></div>
+            <div><span>Flow state / evaluation</span><strong id="analysisFlowState">Waiting for sensor data</strong></div>
+            <div><span>Hydraulic detector</span><strong id="hydraulicDetectionState">Not evaluated</strong></div>
+            <div><span>Water temperature (T)</span><strong id="analysisTemperature">Unavailable</strong></div>
+            <div><span>Inlet pressure raw ADC</span><strong id="analysisRawPressureInlet">Waiting for paired readings</strong></div>
+            <div><span>Outlet pressure raw ADC</span><strong id="analysisRawPressureOutlet">Waiting for paired readings</strong></div>
+            <div><span>Raw pressure ADC difference</span><strong id="analysisRawPressureDifference">Waiting for paired readings</strong></div>
+            <div><span>Inlet pressure (calibrated)</span><strong id="analysisPressureInlet">Requires calibration</strong></div>
+            <div><span>Outlet pressure (calibrated)</span><strong id="analysisPressureOutlet">Requires calibration</strong></div>
             <div><span>Mean Reynolds number (Re)</span><strong id="reValue">—</strong></div>
             <div><span>Mean flow velocity (v)</span><strong id="velocityValue">—</strong></div>
             <div><span>Mean friction factor (f)</span><strong id="frictionValue">—</strong></div>

@@ -23,6 +23,24 @@ class CalibrationTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "positive integer"):
             validate_calibration({"detection": {"consecutive_windows": 0}})
 
+    def test_missing_calibration_coordinate_is_reported_as_value_error(self):
+        with self.assertRaisesRegex(ValueError, "numeric adc_raw and pressure_pa"):
+            validate_calibration({"nodes": {"inlet": {"pressure_points": [
+                {"adc_raw": 10, "pressure_pa": 0}, {"adc_raw": 20}
+            ]}}})
+
+    def test_idle_delay_cannot_be_configured_below_five_seconds(self):
+        with self.assertRaisesRegex(ValueError, "idle_after_ms.*5000"):
+            validate_calibration({"flow_state": {"idle_after_ms": 4000}})
+
+    def test_flow_comparison_thresholds_are_validated(self):
+        with self.assertRaisesRegex(ValueError, "leak_min_ratio.*>= 1"):
+            validate_calibration({"flow_state": {"leak_min_ratio": 0.9}})
+        with self.assertRaisesRegex(ValueError, "leak_min_difference_hz.*non-negative"):
+            validate_calibration({"flow_state": {"leak_min_difference_hz": None}})
+        with self.assertRaisesRegex(ValueError, "estimated_leak_location_variation_m.*non-negative"):
+            validate_calibration({"flow_state": {"estimated_leak_location_variation_m": -0.01}})
+
 
 if __name__ == "__main__":
     unittest.main()
